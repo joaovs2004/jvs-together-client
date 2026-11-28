@@ -2,6 +2,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import { useWebSocketContext } from "@/websocket-context";
+import { ArrowUpRight } from "lucide-react";
 
 export default function VideoChanger({ room_id }: { room_id: string }) {
   const [videoUrl, setVideoUrl] = useState("");
@@ -17,19 +18,22 @@ export default function VideoChanger({ room_id }: { room_id: string }) {
   }
 
   return (
-    <div className="flex flex-col sm:flex-row gap-2">
+    <form className="video-changer" onSubmit={(event) => { event.preventDefault(); handleLoadVideoClick(); }}>
       <Input
         type="text"
-        placeholder="Enter YouTube video URL"
+        placeholder="Cole a URL de um vídeo do YouTube"
         value={videoUrl}
         onChange={(event) => {handleVideoChange(event)}}
-        className="flex-1 bg-white border-gray-200 text-black placeholder-gray-500 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-100 dark:placeholder-zinc-400"
+        aria-label="URL do vídeo do YouTube"
+        className="video-url-input"
       />
       <Button
-        onClick={handleLoadVideoClick}
-        className="bg-white text-black hover:bg-gray-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-100 w-full sm:w-auto">
-        Load Video
+        type="submit"
+        disabled={!videoUrl.trim()}
+        className="load-video-button">
+        <ArrowUpRight size={16} />
+        <span>Adicionar vídeo</span>
       </Button>
-    </div>
+    </form>
   );
 };

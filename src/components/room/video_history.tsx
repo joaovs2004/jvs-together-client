@@ -1,4 +1,4 @@
-import { History } from "lucide-react";
+import { History, Play } from "lucide-react";
 import { Button } from "../ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -18,7 +18,7 @@ interface videoHistoryItem {
 }
 
 export default function VideoHistory({ room_id }: { room_id: string }) {
-  const [videoHistory, setVideoHistory] = useState([]);
+  const [videoHistory, setVideoHistory] = useState<videoHistoryItem[]>([]);
   const { sendMessage, lastMessage } = useWebSocketContext();
 
   useEffect(() => {
@@ -28,16 +28,14 @@ export default function VideoHistory({ room_id }: { room_id: string }) {
       const jsonMessageData = JSON.parse(messageData);
 
       if (jsonMessageData.type == "updateHistory") {
-        console.log(jsonMessageData.history);
-        setVideoHistory(jsonMessageData.history);
+        setVideoHistory(jsonMessageData.history || []);
       }     
     }
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMessage]);
 
   function getWorkingYoutubeThumbUrl(videoId: string) {
-    return `https://vid.puffyan.us/vi/${videoId}/maxresdefault.jpg`;
+    return `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
   }
 
   function handleOnOldVideoClick(videoUrl: string) {
@@ -47,37 +45,38 @@ export default function VideoHistory({ room_id }: { room_id: string }) {
   return (
     <Sheet>
       <SheetTrigger asChild>
-        <Button
-          variant="outline"
-          className="text-black px-1 hover:bg-gray-100 dark:bg-zinc-900 dark:border-zinc-800 dark:hover:bg-zinc-800 dark:text-zinc-100"
-        >
-          <History />
+        <Button variant="outline" className="history-trigger">
+          <History size={17} />
+          <span>Histórico de vídeos</span>
         </Button>
       </SheetTrigger>
-      <SheetContent className="dark text-white w-[600px] sm:w-[540px]">
+      <SheetContent className="dark text-white history-sheet">
         <SheetHeader className="dark text-white">
-          <SheetTitle>Video History</SheetTitle>
+          <SheetTitle>Vídeos da sala</SheetTitle>
         </SheetHeader>
         <ScrollArea className="h-[calc(100vh-80px)] mt-6">
-          <div className="space-y-4 cursor-pointer" >
+          <div className="history-list">
             {[...videoHistory].slice().reverse().map((video: videoHistoryItem, index) => (
               <div 
-                className="flex items-start gap-3 p-3 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                className="history-item"
                 onClick={() => handleOnOldVideoClick(video.url)}
                 key={video.videoId + index}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') handleOnOldVideoClick(video.url); }}
               >
-                <div className="flex-shrink-0 relative w-24 h-16 rounded-md overflow-hidden">
+                <div className="history-thumbnail">
                   <img
                     src={getWorkingYoutubeThumbUrl(video.videoId)}
                     alt={`${video.title} thumbnail`}
-                    className="object-cover w-full h-full"
+                    loading="lazy"
                   />
+                  <span className="history-play"><Play size={14} fill="currentColor" /></span>
                 </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="text-sm font-medium line-clamp-2">{video.title}</h3>
-                </div>
+                <h3>{video.title || `Vídeo ${video.videoId}`}</h3>
               </div>
             ))}
+            {videoHistory.length === 0 && <p className="empty-state">Os vídeos adicionados aparecerão aqui.</p>}
           </div>
         </ScrollArea>
       </SheetContent>

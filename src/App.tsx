@@ -1,37 +1,42 @@
+import { useParams } from 'react-router';
+import { WebSocketProvider } from './websocket-context';
 import Player from './components/room/player';
 import VideoChanger from './components/room/video_changer';
 import ConnectedUsers from './components/room/connected_users';
 import UsernameChanger from './components/room/username_changer';
-import { WebSocketProvider } from './websocket-context';
-import { useParams } from 'react-router';
 import VideoHistory from './components/room/video_history';
+import { Clapperboard, Radio } from 'lucide-react';
+import './App.css';
 
 export default function YoutubeSyncPlayer() {
-  const params = useParams();
-  const room_id = params.room_id;
-
-  if (!room_id) return;
+  const { room_id } = useParams();
+  if (!room_id) return null;
 
   return (
     <WebSocketProvider room_id={room_id}>
-      <div className="dark">
-        <div className="min-h-screen min-w-screen transition-colors duration-200 dark:bg-zinc-950">
-          <div className="max-w-7xl mx-auto p-4 space-y-4">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-              <UsernameChanger room_id={room_id} />
-              <VideoHistory room_id={room_id} />
-            </div>
-
-            <VideoChanger room_id={room_id} />
-
-            <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
-              <Player room_id={room_id} />
-              <ConnectedUsers />
-            </div>
+      <div className="app-shell">
+        <header className="topbar">
+          <a className="brand" href={`/${room_id}`} aria-label="jvs-together início">
+            <span className="brand-mark"><Clapperboard size={18} /></span>
+            <span>jvs<span className="brand-accent">-together</span></span>
+          </a>
+          <div className="room-indicator"><Radio size={14} /> Sala <strong>{room_id}</strong></div>
+          <VideoChanger room_id={room_id} />
+          <div className="topbar-actions">
+            <UsernameChanger room_id={room_id} />
           </div>
-        </div>
+        </header>
+
+        <main className="workspace">
+          <div className="watch-area">
+            <Player room_id={room_id} />
+          </div>
+          <aside className="room-sidebar">
+            <ConnectedUsers />
+            <div className="sidebar-history"><VideoHistory room_id={room_id} /></div>
+          </aside>
+        </main>
       </div>
     </WebSocketProvider>
   );
-};
-
+}

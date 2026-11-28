@@ -8,7 +8,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from "@/components/ui/input";
 import { useEffect, useState } from 'react';
-import { User } from 'lucide-react';
+import { User, Pencil } from 'lucide-react';
 import { DialogClose } from '@radix-ui/react-dialog';
 import { useWebSocketContext } from '@/websocket-context';
 
@@ -43,25 +43,26 @@ export default function UsernameChanger({ room_id }: { room_id: string }) {
       <DialogTrigger asChild>
         <Button
           variant="outline"
-          className="w-full sm:w-auto bg-white text-black hover:bg-gray-100 dark:bg-zinc-900 dark:border-zinc-800 dark:hover:bg-zinc-800 dark:text-zinc-100"
+          className="username-trigger"
         >
-          <User className="mr-2 h-4 w-4" />
-          Change Username ({username})
+          <User className="h-4 w-4" />
+          <span>{username}</span>
+          <Pencil className="edit-icon" size={13} />
         </Button>
       </DialogTrigger>
-      <DialogContent className="dark:bg-zinc-900 dark:border-zinc-800 sm:max-w-md bg-white">
+      <DialogContent className="username-dialog sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="dark:text-zinc-100 text-black">Change Username</DialogTitle>
+          <DialogTitle className="username-dialog-title">Alterar nome</DialogTitle>
         </DialogHeader>
         <div className="flex items-center space-x-2">
           <Input
-            placeholder="Enter new username"
+            placeholder="Seu nome na sala"
             value={inputUsername}
             onChange={(e) => handleUsernameChange(e.target.value)}
-            className="bg-white border-gray-200 text-black placeholder-gray-500 dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100 dark:placeholder-zinc-400"
+            className="username-input"
           />
           <DialogClose asChild>
-            <Button onClick={confirmUsernameChange}>Confirm</Button>
+            <Button onClick={confirmUsernameChange}>Salvar</Button>
           </DialogClose>
         </div>
       </DialogContent>

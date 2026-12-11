@@ -5,7 +5,7 @@ import VideoChanger from './components/room/video_changer';
 import ConnectedUsers from './components/room/connected_users';
 import UsernameChanger from './components/room/username_changer';
 import VideoHistory from './components/room/video_history';
-import { Clapperboard, Radio } from 'lucide-react';
+import { Radio } from 'lucide-react';
 import './App.css';
 
 export default function YoutubeSyncPlayer() {

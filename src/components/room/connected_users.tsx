@@ -3,20 +3,16 @@ import { Users, User, Circle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 export default function ConnectedUsers() {
-  const { lastMessage } = useWebSocketContext();
-  const [connectedUsers, setConnectedUsers] = useState(Array<string>());
+  const { subscribe } = useWebSocketContext();
+  const [connectedUsers, setConnectedUsers] = useState<string[]>([]);
 
   useEffect(() => {
-    const messageData = lastMessage?.data;
-
-    if (messageData) {
-      const jsonMessageData = JSON.parse(messageData);
-
-      if (jsonMessageData.type == "connectedClients") {
-        setConnectedUsers(jsonMessageData.clients);
+    return subscribe((message) => {
+      if (message.type === 'connectedClients' && Array.isArray(message.clients)) {
+        setConnectedUsers(message.clients as string[]);
       }
-    }
-  }, [lastMessage]);
+    });
+  }, [subscribe]);
 
   return (
     <section className="sidebar-section">
@@ -36,4 +32,4 @@ export default function ConnectedUsers() {
       </div>
     </section>
   );
-};
+}

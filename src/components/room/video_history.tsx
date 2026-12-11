@@ -7,39 +7,34 @@ import {
   SheetHeader,
   SheetTitle,
   SheetTrigger,
-} from "@/components/ui/sheet"
+} from "@/components/ui/sheet";
 import { useWebSocketContext } from "@/websocket-context";
 import { useEffect, useState } from "react";
 
-interface videoHistoryItem {
+interface VideoHistoryItem {
   url: string;
   title: string;
   videoId: string;
 }
 
 export default function VideoHistory({ room_id }: { room_id: string }) {
-  const [videoHistory, setVideoHistory] = useState<videoHistoryItem[]>([]);
-  const { sendMessage, lastMessage } = useWebSocketContext();
+  const [videoHistory, setVideoHistory] = useState<VideoHistoryItem[]>([]);
+  const { sendMessage, subscribe } = useWebSocketContext();
 
   useEffect(() => {
-    const messageData = lastMessage?.data;
-
-    if (messageData) {
-      const jsonMessageData = JSON.parse(messageData);
-
-      if (jsonMessageData.type == "updateHistory") {
-        setVideoHistory(jsonMessageData.history || []);
-      }     
-    }
-
-  }, [lastMessage]);
+    return subscribe((message) => {
+      if (message.type === "updateHistory" && Array.isArray(message.history)) {
+        setVideoHistory(message.history as VideoHistoryItem[]);
+      }
+    });
+  }, [subscribe]);
 
   function getWorkingYoutubeThumbUrl(videoId: string) {
     return `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
   }
 
   function handleOnOldVideoClick(videoUrl: string) {
-    sendMessage(JSON.stringify({ type: "setVideo", url: videoUrl, broadcast: true, roomId: room_id }));
+    sendMessage(JSON.stringify({ type: "setVideo", url: videoUrl, roomId: room_id }));
   }
 
   return (
@@ -56,14 +51,16 @@ export default function VideoHistory({ room_id }: { room_id: string }) {
         </SheetHeader>
         <ScrollArea className="h-[calc(100vh-80px)] mt-6">
           <div className="history-list">
-            {[...videoHistory].slice().reverse().map((video: videoHistoryItem, index) => (
-              <div 
+            {[...videoHistory].slice().reverse().map((video: VideoHistoryItem, index) => (
+              <div
                 className="history-item"
                 onClick={() => handleOnOldVideoClick(video.url)}
                 key={video.videoId + index}
                 role="button"
                 tabIndex={0}
-                onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') handleOnOldVideoClick(video.url); }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") handleOnOldVideoClick(video.url);
+                }}
               >
                 <div className="history-thumbnail">
                   <img
@@ -76,7 +73,9 @@ export default function VideoHistory({ room_id }: { room_id: string }) {
                 <h3>{video.title || `Vídeo ${video.videoId}`}</h3>
               </div>
             ))}
-            {videoHistory.length === 0 && <p className="empty-state">Os vídeos adicionados aparecerão aqui.</p>}
+            {videoHistory.length === 0 && (
+              <p className="empty-state">Os vídeos adicionados aparecerão aqui.</p>
+            )}
           </div>
         </ScrollArea>
       </SheetContent>

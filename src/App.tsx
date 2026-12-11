@@ -16,10 +16,7 @@ export default function YoutubeSyncPlayer() {
     <WebSocketProvider room_id={room_id}>
       <div className="app-shell">
         <header className="topbar">
-          <a className="brand" href={`/${room_id}`} aria-label="jvs-together início">
-            <span className="brand-mark"><Clapperboard size={18} /></span>
-            <span>jvs<span className="brand-accent">-together</span></span>
-          </a>
+          <span>jvs<span className="brand-accent">-together</span></span>
           <div className="room-indicator"><Radio size={14} /> Sala <strong>{room_id}</strong></div>
           <VideoChanger room_id={room_id} />
           <div className="topbar-actions">

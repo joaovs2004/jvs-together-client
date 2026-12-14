@@ -23,8 +23,12 @@ interface YouTubePlayerInstance {
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
   setPlaybackRate: (rate: number) => void;
   getCurrentTime: () => number;
+  getDuration: () => number;
   getPlayerState: () => number;
   getPlaybackRate: () => number;
+  mute: () => void;
+  unMute: () => void;
+  isMuted: () => boolean;
   destroy: () => void;
 }
 
@@ -50,6 +54,12 @@ interface YouTubeApi {
   };
 }
 
+interface PendingPausedSeek {
+  videoId: string;
+  targetTime: number;
+  wasMuted: boolean;
+}
+
 declare global {
   interface Window {
     YT?: YouTubeApi;
@@ -71,6 +81,8 @@ const SOFT_CATCHUP_RESET_MS = 2800;
 const BUFFER_REALIGN_DRIFT_SEC = 0.75;
 const BUFFER_REALIGN_DURATION_MS = 800;
 const BUFFER_REQUEST_SYNC_DURATION_MS = 3000;
+const PAUSED_SEEK_FALLBACK_TIMEOUT_MS = 3500;
+const ENDED_END_TOLERANCE_SEC = 1.5;
 
 function loadYouTubeApi(): Promise<YouTubeApi> {
   if (window.YT && typeof window.YT.Player === 'function') {
@@ -99,6 +111,15 @@ function safeCurrentTime(player: YouTubePlayerInstance): number {
   }
 }
 
+function safeDuration(player: YouTubePlayerInstance): number {
+  try {
+    const d = player.getDuration();
+    return Number.isFinite(d) && d > 0 ? d : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function safePlayerState(player: YouTubePlayerInstance): number {
   try {
     return player.getPlayerState();
@@ -113,6 +134,30 @@ function safePlaybackRate(player: YouTubePlayerInstance): number {
     return Number.isFinite(rate) && rate > 0 ? rate : 1;
   } catch {
     return 1;
+  }
+}
+
+function safeIsMuted(player: YouTubePlayerInstance): boolean {
+  try {
+    return player.isMuted();
+  } catch {
+    return false;
+  }
+}
+
+function safeMute(player: YouTubePlayerInstance): void {
+  try {
+    player.mute();
+  } catch {
+    // Ignore iframe mute errors
+  }
+}
+
+function safeUnMute(player: YouTubePlayerInstance): void {
+  try {
+    player.unMute();
+  } catch {
+    // Ignore iframe unmute errors
   }
 }
 
@@ -131,6 +176,11 @@ export default function Player({ room_id }: { room_id: string }) {
   const suppressSeekUntilRef = useRef(0);
   const suppressRateUntilRef = useRef(0);
 
+  // Muted load-and-pause tracker so late-joiners jump visually to the exact paused timestamp
+  const pendingPausedSeekRef = useRef<PendingPausedSeek | null>(null);
+  const pendingPausedSeekTimerRef = useRef<number | null>(null);
+  const lastEndedPauseSentAtRef = useRef(0);
+
   // Authoritative expectation and local playback telemetry
   const expectedStatusRef = useRef<PlaybackStatus>('PAUSED');
   const baseRateRef = useRef(1);
@@ -144,7 +194,6 @@ export default function Player({ room_id }: { room_id: string }) {
   const bufferingStartedAtRef = useRef<number | null>(null);
   const bufferingStartVideoTimeRef = useRef(0);
 
-  const [videoId, setVideoId] = useState(INITIAL_VIDEO_ID);
   const [isReady, setIsReady] = useState(false);
 
   const { sendMessage, readyState, subscribe, getLatestSyncState, getLatencyMs } =
@@ -156,6 +205,26 @@ export default function Player({ room_id }: { room_id: string }) {
       catchupResetTimerRef.current = null;
     }
   }, []);
+
+  const clearPendingPausedSeekTimer = useCallback(() => {
+    if (pendingPausedSeekTimerRef.current !== null) {
+      window.clearTimeout(pendingPausedSeekTimerRef.current);
+      pendingPausedSeekTimerRef.current = null;
+    }
+  }, []);
+
+  const cancelPendingPausedSeek = useCallback(
+    (player?: YouTubePlayerInstance | null) => {
+      clearPendingPausedSeekTimer();
+      const pending = pendingPausedSeekRef.current;
+      pendingPausedSeekRef.current = null;
+      if (pending && !pending.wasMuted) {
+        const target = player ?? playerRef.current;
+        if (target) safeUnMute(target);
+      }
+    },
+    [clearPendingPausedSeekTimer]
+  );
 
   const setPlayerRateSafely = useCallback(
     (player: YouTubePlayerInstance, rate: number, isCatchup: boolean) => {
@@ -197,6 +266,76 @@ export default function Player({ room_id }: { room_id: string }) {
     [clearCatchupTimer]
   );
 
+  /**
+   * Loads a video muted at `targetTime` so YouTube actually decodes the frame and updates
+   * the visible timeline even under strict browser autoplay policies, then immediately pauses
+   * and restores the previous mute state inside `onStateChange(PLAYING)`.
+   */
+  const loadAndPauseAt = useCallback(
+    (
+      player: YouTubePlayerInstance,
+      targetVideoId: string,
+      targetTime: number,
+      targetRate: number
+    ) => {
+      const existing = pendingPausedSeekRef.current;
+      if (
+        existing &&
+        existing.videoId === targetVideoId &&
+        Math.abs(existing.targetTime - targetTime) < 0.75
+      ) {
+        return;
+      }
+
+      const wasMuted = existing ? existing.wasMuted : safeIsMuted(player);
+      clearPendingPausedSeekTimer();
+      pendingPausedSeekRef.current = {
+        videoId: targetVideoId,
+        targetTime,
+        wasMuted,
+      };
+
+      const now = performance.now();
+      suppressPlayPauseUntilRef.current = now + PAUSED_SEEK_FALLBACK_TIMEOUT_MS;
+      suppressSeekUntilRef.current = now + PAUSED_SEEK_FALLBACK_TIMEOUT_MS;
+      suppressRateUntilRef.current = now + 2000;
+
+      if (!wasMuted) {
+        safeMute(player);
+      }
+
+      player.loadVideoById({ videoId: targetVideoId, startSeconds: targetTime });
+      if (Math.abs(safePlaybackRate(player) - targetRate) >= 0.01) {
+        player.setPlaybackRate(targetRate);
+      }
+
+      lastTimeRef.current = targetTime;
+      lastSamplePerfRef.current = now;
+
+      pendingPausedSeekTimerRef.current = window.setTimeout(() => {
+        pendingPausedSeekTimerRef.current = null;
+        const pending = pendingPausedSeekRef.current;
+        pendingPausedSeekRef.current = null;
+        const activePlayer = playerRef.current;
+        if (!pending || !activePlayer || !readyRef.current) return;
+
+        isApplyingRemoteRef.current = true;
+        try {
+          if (expectedStatusRef.current === 'PAUSED') {
+            suppressPlayPauseUntilRef.current = performance.now() + 1400;
+            activePlayer.pauseVideo();
+          }
+          if (!pending.wasMuted) {
+            safeUnMute(activePlayer);
+          }
+        } finally {
+          isApplyingRemoteRef.current = false;
+        }
+      }, PAUSED_SEEK_FALLBACK_TIMEOUT_MS);
+    },
+    [clearPendingPausedSeekTimer]
+  );
+
   const applySyncState = useCallback(
     (snapshot: TimestampedSyncState, forceOverride = false) => {
       const { state } = snapshot;
@@ -215,7 +354,6 @@ export default function Player({ room_id }: { room_id: string }) {
 
       const player = playerRef.current;
       if (!readyRef.current || !player) {
-        setVideoId(state.videoId);
         return;
       }
 
@@ -227,53 +365,104 @@ export default function Player({ room_id }: { room_id: string }) {
 
       isApplyingRemoteRef.current = true;
       try {
+        if (state.status === 'PLAYING' && pendingPausedSeekRef.current) {
+          cancelPendingPausedSeek(player);
+        }
+
         // 1. Video changed or initial room video differs from currently loaded video
         if (state.videoId !== currentVideoIdRef.current) {
           currentVideoIdRef.current = state.videoId;
-          setVideoId(state.videoId);
           clearCatchupTimer();
           activeCatchupRateRef.current = null;
           bufferingStartedAtRef.current = null;
 
-          suppressPlayPauseUntilRef.current = now + 2000;
-          suppressSeekUntilRef.current = now + 2200;
-          suppressRateUntilRef.current = now + 1800;
-
           if (state.status === 'PLAYING') {
+            cancelPendingPausedSeek(player);
+            suppressPlayPauseUntilRef.current = now + 2000;
+            suppressSeekUntilRef.current = now + 2200;
+            suppressRateUntilRef.current = now + 1800;
             player.loadVideoById({ videoId: state.videoId, startSeconds: expectedTime });
+            if (Math.abs(safePlaybackRate(player) - targetBaseRate) >= 0.01) {
+              player.setPlaybackRate(targetBaseRate);
+            }
+            lastTimeRef.current = expectedTime;
+            lastSamplePerfRef.current = now;
+          } else if (expectedTime > 0.5) {
+            loadAndPauseAt(player, state.videoId, expectedTime, targetBaseRate);
           } else {
-            player.cueVideoById({ videoId: state.videoId, startSeconds: expectedTime });
+            cancelPendingPausedSeek(player);
+            suppressPlayPauseUntilRef.current = now + 1800;
+            suppressSeekUntilRef.current = now + 1800;
+            suppressRateUntilRef.current = now + 1800;
+            player.cueVideoById({ videoId: state.videoId, startSeconds: 0 });
+            if (Math.abs(safePlaybackRate(player) - targetBaseRate) >= 0.01) {
+              player.setPlaybackRate(targetBaseRate);
+            }
+            lastTimeRef.current = 0;
+            lastSamplePerfRef.current = now;
           }
-
-          if (Math.abs(safePlaybackRate(player) - targetBaseRate) >= 0.01) {
-            player.setPlaybackRate(targetBaseRate);
-          }
-
-          lastTimeRef.current = expectedTime;
-          lastSamplePerfRef.current = now;
           return;
         }
 
-        // 2. Same video: evaluate drift and decide between ignore, smooth rate nudge, or hard seek
+        // 2. Same video: handle ENDED and unstarted/cued paused states before general drift logic
         const currentTime = safeCurrentTime(player);
+        const duration = safeDuration(player);
         const playerState = safePlayerState(player);
         const isNotStartedYet = playerState === YT_STATE.UNSTARTED || playerState === YT_STATE.CUED;
 
-        // If the room is PAUSED and the player hasn't started yet (e.g. late join to a paused video),
-        // cueVideoById positions the playhead cleanly without triggering YouTube's seekTo auto-play.
-        if (state.status === 'PAUSED' && isNotStartedYet) {
-          suppressSeekUntilRef.current = now + 1800;
-          suppressPlayPauseUntilRef.current = now + 1500;
-          player.cueVideoById({ videoId: state.videoId, startSeconds: expectedTime });
-          lastTimeRef.current = expectedTime;
-          lastSamplePerfRef.current = now;
-          setPlayerRateSafely(player, targetBaseRate, false);
+        // Prevent replay-to-0:00 and play/pause loops when the video has already ended
+        if (playerState === YT_STATE.ENDED) {
+          const isAtEnd = duration > 0 && expectedTime >= duration - ENDED_END_TOLERANCE_SEC;
+          if (isAtEnd) {
+            if (state.status === 'PLAYING' && now - lastEndedPauseSentAtRef.current > 2000) {
+              lastEndedPauseSentAtRef.current = now;
+              expectedStatusRef.current = 'PAUSED';
+              sendMessage(
+                JSON.stringify({
+                  type: 'PAUSE',
+                  roomId: room_id,
+                  videoId: currentVideoIdRef.current,
+                  videoTime: duration,
+                  ended: true,
+                })
+              );
+            }
+            lastTimeRef.current = duration || currentTime;
+            lastSamplePerfRef.current = now;
+            return;
+          }
+
+          // Room moved to an earlier position while this player was at ENDED
+          if (state.status === 'PAUSED') {
+            loadAndPauseAt(player, state.videoId, expectedTime, targetBaseRate);
+            return;
+          }
+        }
+
+        // If a paused load-and-seek is already in flight, let it complete unless target jumped significantly
+        if (pendingPausedSeekRef.current && state.status === 'PAUSED') {
+          if (Math.abs(pendingPausedSeekRef.current.targetTime - expectedTime) > 1.0) {
+            loadAndPauseAt(player, state.videoId, expectedTime, targetBaseRate);
+          }
           return;
         }
 
+        // Late-join (or paused seek before first play) when player is still UNSTARTED/CUED
+        if (state.status === 'PAUSED' && isNotStartedYet) {
+          if (expectedTime > 0.5) {
+            loadAndPauseAt(player, state.videoId, expectedTime, targetBaseRate);
+          } else {
+            setPlayerRateSafely(player, targetBaseRate, false);
+          }
+          return;
+        }
+
+        const clampedExpectedTime =
+          duration > 0 ? Math.min(expectedTime, Math.max(0, duration - 0.1)) : expectedTime;
+
         const decision = evaluateDrift({
           currentTime,
-          expectedTime,
+          expectedTime: clampedExpectedTime,
           status: state.status,
           baseRate: targetBaseRate,
           forceSync: forceOverride || state.forceSync,
@@ -314,7 +503,14 @@ export default function Player({ room_id }: { room_id: string }) {
         isApplyingRemoteRef.current = false;
       }
     },
-    [clearCatchupTimer, setPlayerRateSafely]
+    [
+      room_id,
+      sendMessage,
+      clearCatchupTimer,
+      cancelPendingPausedSeek,
+      loadAndPauseAt,
+      setPlayerRateSafely,
+    ]
   );
 
   // Reset version watermark on reconnect so fresh server state is always accepted
@@ -347,7 +543,6 @@ export default function Player({ room_id }: { room_id: string }) {
       const pendingInitial = getLatestSyncState();
       const initialId = pendingInitial?.state.videoId || INITIAL_VIDEO_ID;
       currentVideoIdRef.current = initialId;
-      setVideoId(initialId);
 
       const player = new api.Player(mountRef.current, {
         videoId: initialId,
@@ -385,6 +580,35 @@ export default function Player({ room_id }: { room_id: string }) {
             const now = performance.now();
             const currentTime = safeCurrentTime(event.target);
 
+            // Complete our muted load-and-pause seek as soon as YouTube renders the target frame
+            if (pendingPausedSeekRef.current) {
+              if (nextState === YT_STATE.PLAYING || nextState === YT_STATE.ENDED) {
+                const pending = pendingPausedSeekRef.current;
+                clearPendingPausedSeekTimer();
+                pendingPausedSeekRef.current = null;
+
+                isApplyingRemoteRef.current = true;
+                try {
+                  if (expectedStatusRef.current === 'PAUSED' && nextState === YT_STATE.PLAYING) {
+                    suppressPlayPauseUntilRef.current = now + 1800;
+                    suppressSeekUntilRef.current = now + 1800;
+                    if (Math.abs(currentTime - pending.targetTime) > 0.75) {
+                      event.target.seekTo(pending.targetTime, true);
+                    }
+                    event.target.pauseVideo();
+                  }
+                  lastTimeRef.current = nextState === YT_STATE.ENDED ? (safeDuration(event.target) || pending.targetTime) : pending.targetTime;
+                  lastSamplePerfRef.current = now;
+                  if (!pending.wasMuted) {
+                    safeUnMute(event.target);
+                  }
+                } finally {
+                  isApplyingRemoteRef.current = false;
+                }
+              }
+              return;
+            }
+
             // Track local buffering start without broadcasting spurious state changes
             if (nextState === YT_STATE.BUFFERING) {
               if (bufferingStartedAtRef.current === null) {
@@ -403,7 +627,7 @@ export default function Player({ room_id }: { room_id: string }) {
               bufferingStartedAtRef.current = null;
 
               if (wasBuffering) {
-                // Distinguish a user timeline scrub (time jumped while buffering) from a network stall
+                // Distinguish a user timeline scrub or replay (time jumped while buffering) from a network stall
                 if (
                   now > suppressSeekUntilRef.current &&
                   Math.abs(currentTime - preBufferVideoTime) > 2.0
@@ -505,8 +729,27 @@ export default function Player({ room_id }: { room_id: string }) {
             }
 
             if (nextState === YT_STATE.ENDED) {
+              clearCatchupTimer();
+              activeCatchupRateRef.current = null;
               bufferingStartedAtRef.current = null;
-              expectedStatusRef.current = 'PAUSED';
+              const endTime = safeDuration(event.target) || currentTime;
+              lastTimeRef.current = endTime;
+              lastSamplePerfRef.current = now;
+
+              if (expectedStatusRef.current === 'PLAYING') {
+                expectedStatusRef.current = 'PAUSED';
+                suppressPlayPauseUntilRef.current = now + 1500;
+                lastEndedPauseSentAtRef.current = now;
+                sendMessage(
+                  JSON.stringify({
+                    type: 'PAUSE',
+                    roomId: room_id,
+                    videoId: currentVideoIdRef.current,
+                    videoTime: endTime,
+                    ended: true,
+                  })
+                );
+              }
             }
           },
         },
@@ -518,17 +761,28 @@ export default function Player({ room_id }: { room_id: string }) {
     return () => {
       cancelled = true;
       clearCatchupTimer();
+      clearPendingPausedSeekTimer();
+      pendingPausedSeekRef.current = null;
       playerRef.current?.destroy();
       playerRef.current = null;
       readyRef.current = false;
     };
-  }, [room_id, sendMessage, applySyncState, clearCatchupTimer, getLatestSyncState]);
+  }, [
+    room_id,
+    sendMessage,
+    applySyncState,
+    clearCatchupTimer,
+    clearPendingPausedSeekTimer,
+    getLatestSyncState,
+  ]);
 
   // Monitor native YouTube timeline seeks, user speed changes, and smooth catch-up completion
   useEffect(() => {
     const timer = window.setInterval(() => {
       const player = playerRef.current;
-      if (!readyRef.current || !player || isApplyingRemoteRef.current) return;
+      if (!readyRef.current || !player || isApplyingRemoteRef.current || pendingPausedSeekRef.current) {
+        return;
+      }
 
       const now = performance.now();
       const playerState = safePlayerState(player);
@@ -602,9 +856,6 @@ export default function Player({ room_id }: { room_id: string }) {
       <div className="player-frame">
         <div ref={mountRef} className="youtube-player" />
         {!isReady && <div className="player-loading">Carregando vídeo…</div>}
-      </div>
-      <div className="video-caption">
-        Vídeo atual <span>{videoId}</span>
       </div>
     </section>
   );
